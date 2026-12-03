@@ -1,233 +1,307 @@
 #!/bin/bash
 
 # ARCH INSTALL
-
-# https://github.com/fr000gs/arch-install
 #
-# Be sure to run as root.
+# Originally https://github.com/CalvinKev/arch-install, forked by fr000gs,
+# then by gustavray (https://github.com/gustavray/arch-install).
+#
+# Run as root from the Arch Linux live ISO (UEFI boot only).
+#
+# The script runs in two stages:
+#   stage 1: partition, format, mount, pacstrap (live ISO)
+#   stage 2: configure the new system (inside arch-chroot, started automatically)
 
-#part1
-clear
+set -euo pipefail
 
-echo "Welcome to Haruki's Arch installer."
+ENV_FILE=/install.env
+PARALLEL_DOWNLOADS=15
 
-# Change ParallelDownloads from "5" to "10"
-sed -i "s/^#ParallelDownloads = 5$/ParallelDownloads = 15/" /etc/pacman.conf
-# Update archlinux-keyring to avoid unnecessary errors
-pacman --noconfirm -Sy archlinux-keyring
-# Load US keyboard layout
-#loadkeys us (reserved as I don't use a US keyboard) 
-# Fix date and time
-timedatectl set-ntp true
-timedatectl set-local-rtc 1
+# --- helpers -----------------------------------------------------------------
 
-# Select drive to partition
-lsblk
-echo "Enter the drive you wish to partition with the full path e.g '/dev/sda1': "
-read drive
-cfdisk $drive
+# confirm "question" [y|n]  -> returns 0 for yes. Second argument is the default.
+confirm() {
+    local default=${2:-n} hint reply
+    [[ $default == y ]] && hint='[Y/n]' || hint='[y/N]'
+    read -rp "$1 $hint " -n 1 reply || true
+    echo
+    [[ -z $reply ]] && reply=$default
+    [[ $reply =~ ^[Yy]$ ]]
+}
 
-# Select partitions to format
+# ask_block_device VARNAME "prompt" -> keeps asking until a block device is given
+ask_block_device() {
+    local __var=$1 __prompt=$2 __answer
+    while true; do
+        read -rp "$__prompt" __answer
+        if [[ -b $__answer ]]; then
+            printf -v "$__var" '%s' "$__answer"
+            return
+        fi
+        echo "'$__answer' is not a block device, try again."
+    done
+}
 
-# Boot partition
-lsblk
-echo "Enter the full /dev path of EFI partition: "
-read efipartition
-mkfs.fat -F32 $efipartition
+set_parallel_downloads() {
+    sed -i "s/^#\?ParallelDownloads.*/ParallelDownloads = ${PARALLEL_DOWNLOADS}/" /etc/pacman.conf
+}
 
-# Root/Linux partition
-lsblk
-echo "Enter the full /dev path of root partiton/Linux filesystem: "
-read partition
-mkfs.btrfs -f $partition
+# --- stage 1: live ISO -------------------------------------------------------
 
-# Mount root partition to /mnt
-lsblk
-mount $partition /mnt
+stage1() {
+    clear
+    echo "Welcome to Haruki's Arch installer."
 
-# Pacstrap the needed packages
-pacstrap /mnt base base-devel linux-zen linux-firmware vim nano dhcpcd linux-zen-headers networkmanager 
-# Generate an /etc/fstab and append it to /mnt/etc/fstab
-genfstab -U /mnt >> /mnt/etc/fstab
-# Create new sh file for arch-chroot
-sed '1,/^#part2$/d' `basename $0` > /mnt/arch-install2.sh
-#mv /home/arch-install2.sh /mnt
-chmod +x /mnt/arch-install2.sh
-arch-chroot /mnt ./arch-install2.sh
-exit
+    if [[ $EUID -ne 0 ]]; then
+        echo "This script must be run as root." >&2
+        exit 1
+    fi
+    if [[ ! -d /sys/firmware/efi ]]; then
+        echo "This installer only supports UEFI. Boot the ISO in UEFI mode." >&2
+        exit 1
+    fi
+    if ! ping -c 1 -W 3 archlinux.org >/dev/null 2>&1; then
+        echo "No internet connection. Connect first (e.g. iwctl for Wi-Fi) and re-run." >&2
+        exit 1
+    fi
 
-#part2
+    set_parallel_downloads
+    pacman --noconfirm -Sy archlinux-keyring
+    timedatectl set-ntp true
 
-# Update Pacman 
-pacman -Syu
+    # Keyboard layout, timezone and locale are asked up front and passed to stage 2
+    local keymap timezone locale
+    read -rp "Keyboard layout [us] (e.g. us, br-abnt2, de, fr, uk): " keymap
+    keymap=${keymap:-us}
+    until loadkeys "$keymap"; do
+        read -rp "Unknown layout, try again: " keymap
+    done
 
-clear
+    read -rp "Timezone [UTC] (format Continent/City, e.g. America/Sao_Paulo): " timezone
+    timezone=${timezone:-UTC}
+    until [[ -f /usr/share/zoneinfo/$timezone ]]; do
+        read -rp "Unknown timezone, try again: " timezone
+    done
 
-# Install Intel/AMD Microcode
-read -p "Intel CPU? (y/N) " -n 1 -r
-echo    # (optional) move to a new line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    # Install Intel microcode
-    pacman -S --noconfirm intel-ucode
+    read -rp "Locale [en_US.UTF-8]: " locale
+    locale=${locale:-en_US.UTF-8}
+    until grep -q "^#\?${locale} UTF-8" /etc/locale.gen; do
+        read -rp "Locale not found in /etc/locale.gen, try again: " locale
+    done
+
+    # Pick and partition the drive
+    echo
+    lsblk -dpno NAME,SIZE,MODEL
+    local drive
+    ask_block_device drive "Enter the whole disk to partition (e.g. /dev/sda or /dev/nvme0n1): "
+    echo "In cfdisk: use a GPT label, one 600-1024MB partition of type 'EFI System',"
+    echo "and one partition for the rest (root and /home)."
+    read -rp "Press Enter to open cfdisk..." _
+    cfdisk "$drive"
+
+    local efipartition partition
+    lsblk -pno NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT "$drive"
+    ask_block_device efipartition "Full /dev path of the EFI partition: "
+    ask_block_device partition "Full /dev path of the root (Linux filesystem) partition: "
+
+    if [[ $efipartition == "$partition" ]]; then
+        echo "The EFI and root partitions must be different." >&2
+        exit 1
+    fi
+
+    echo
+    echo "About to FORMAT (all data lost):"
+    echo "  EFI  (FAT32): $efipartition"
+    echo "  Root (btrfs): $partition"
+    read -rp "Type YES to continue: " answer
+    if [[ $answer != YES ]]; then
+        echo "Aborted. Nothing was formatted."
+        exit 1
+    fi
+
+    local use_subvols=0
+    if confirm "Use btrfs subvolumes (@ and @home, handy for snapshots)?" y; then
+        use_subvols=1
+    fi
+
+    mkfs.fat -F32 "$efipartition"
+    mkfs.btrfs -f "$partition"
+
+    if ((use_subvols)); then
+        mount "$partition" /mnt
+        btrfs subvolume create /mnt/@
+        btrfs subvolume create /mnt/@home
+        umount /mnt
+        mount -o subvol=@,compress=zstd,noatime "$partition" /mnt
+        mkdir -p /mnt/home
+        mount -o subvol=@home,compress=zstd,noatime "$partition" /mnt/home
+    else
+        mount "$partition" /mnt
+    fi
+    # Mount EFI before genfstab so it ends up in /etc/fstab
+    mkdir -p /mnt/boot/efi
+    mount "$efipartition" /mnt/boot/efi
+
+    pacstrap /mnt base base-devel linux-zen linux-zen-headers linux-firmware \
+        btrfs-progs vim nano networkmanager
+    genfstab -U /mnt >> /mnt/etc/fstab
+
+    # Hand the answers over to stage 2
+    {
+        printf 'keymap=%q\n' "$keymap"
+        printf 'timezone=%q\n' "$timezone"
+        printf 'locale=%q\n' "$locale"
+    } > "/mnt${ENV_FILE}"
+
+    # Run this same script inside the chroot as stage 2
+    install -m 755 "$(readlink -f "$0")" /mnt/arch-install2.sh
+    arch-chroot /mnt /arch-install2.sh --chroot
+
+    rm -f /mnt/arch-install2.sh "/mnt${ENV_FILE}"
+    umount -R /mnt
+    echo "Installation complete! Type 'reboot' and remove the installation media."
+}
+
+# --- stage 2: inside the new system ------------------------------------------
+
+stage2() {
+    # shellcheck source=/dev/null
+    source "$ENV_FILE"
+    : "${keymap:?}" "${timezone:?}" "${locale:?}"
+
+    set_parallel_downloads
+    # Enable [multilib] (uncomment the header and the Include line below it)
+    sed -i '/^#\[multilib\]/{s/^#//;n;s/^#//}' /etc/pacman.conf
+    if ! grep -q '^\[multilib\]' /etc/pacman.conf; then
+        echo "Could not enable multilib in /etc/pacman.conf." >&2
+        exit 1
+    fi
+    pacman --noconfirm -Syu
+
+    # CPU microcode
+    if grep -qm1 GenuineIntel /proc/cpuinfo; then
+        pacman -S --noconfirm intel-ucode
+    elif grep -qm1 AuthenticAMD /proc/cpuinfo; then
+        pacman -S --noconfirm amd-ucode
+    elif confirm "Could not detect the CPU. Intel CPU? (No installs the AMD microcode)"; then
+        pacman -S --noconfirm intel-ucode
+    else
+        pacman -S --noconfirm amd-ucode
+    fi
+
+    # Timezone, clock (UTC), locale, keyboard
+    ln -sf "/usr/share/zoneinfo/${timezone}" /etc/localtime
+    hwclock --systohc
+    sed -i "s/^#\(${locale} UTF-8\)/\1/" /etc/locale.gen
+    locale-gen
+    echo "LANG=${locale}" > /etc/locale.conf
+    echo "KEYMAP=${keymap}" > /etc/vconsole.conf
+
+    # Hostname
+    local hostname
+    read -rp "Hostname: " hostname
+    until [[ $hostname =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; do
+        read -rp "Invalid hostname (letters, digits, '-'), try again: " hostname
+    done
+    echo "$hostname" > /etc/hostname
+    cat > /etc/hosts <<EOF
+127.0.0.1	localhost
+::1		localhost
+127.0.1.1	${hostname}.localdomain	${hostname}
+EOF
+
+    # Users and sudo
+    pacman -S --noconfirm sudo
+    echo "Set the root password:"
+    until passwd; do :; done
+
+    local user
+    read -rp "Username (lowercase letters, digits, '-' or '_'): " user
+    until [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]]; do
+        read -rp "Invalid username, try again: " user
+    done
+    useradd -m -G wheel,audio,video,storage "$user"
+    echo "Set the password for ${user}:"
+    until passwd "$user"; do :; done
+
+    echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+    chmod 440 /etc/sudoers.d/10-wheel
+    visudo -cf /etc/sudoers.d/10-wheel
+
+    # GRUB (the EFI partition is already mounted on /boot/efi)
+    pacman -S --noconfirm grub efibootmgr os-prober bluez bluez-utils
+    if grep -q '^#\?GRUB_DISABLE_OS_PROBER' /etc/default/grub; then
+        sed -i 's/^#\?GRUB_DISABLE_OS_PROBER.*/GRUB_DISABLE_OS_PROBER=false/' /etc/default/grub
+    else
+        echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
+    fi
+    grub-install --target=x86_64-efi --bootloader-id=ArchLinux --efi-directory=/boot/efi
+    grub-mkconfig -o /boot/grub/grub.cfg
+
+    # Base userland
+    pacman -S --noconfirm --needed git wget curl pciutils fastfetch xorg xorg-xinit \
+        firefox pipewire pipewire-alsa pipewire-pulse pavucontrol dmenu vlc ttf-cascadia-code
+
+    # Desktop environment (only one display manager can be enabled)
+    local de
+    echo
+    echo "Desktop environment:  1) GNOME   2) KDE Plasma   3) None"
+    read -rp "Choose [1-3]: " de
+    case $de in
+        1)
+            pacman -S --noconfirm gnome-shell gdm network-manager-applet gnome-keyring \
+                gnome-backgrounds gnome-control-center xdg-user-dirs nautilus gnome-weather \
+                gnome-tweaks gnome-clocks zed kitty
+            systemctl enable gdm.service
+            ;;
+        2)
+            pacman -S --noconfirm plasma kde-applications sddm
+            systemctl enable sddm.service
+            ;;
+        *) echo "Skipping desktop environment." ;;
+    esac
+
+    # GPU drivers (detected, with confirmation)
+    local gpu
+    gpu=$(lspci | grep -Ei 'vga|3d|display' || true)
+    if grep -qi nvidia <<< "$gpu"; then
+        if confirm "NVIDIA GPU detected. Install NVIDIA drivers?" y; then
+            pacman -S --noconfirm --needed nvidia-dkms nvidia-utils lib32-nvidia-utils \
+                nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
+        fi
+    elif grep -Eqi 'amd|ati|radeon' <<< "$gpu"; then
+        if confirm "AMD GPU detected. Install Mesa/Vulkan drivers?" y; then
+            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon
+        fi
+    elif grep -qi intel <<< "$gpu"; then
+        if confirm "Intel GPU detected. Install Mesa/Vulkan drivers?" y; then
+            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-intel lib32-vulkan-intel
+        fi
+    elif confirm "No known GPU detected. Install NVIDIA drivers anyway?"; then
+        pacman -S --noconfirm --needed nvidia-dkms nvidia-utils lib32-nvidia-utils \
+            nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
+    fi
+
+    # Optional programs
+    if confirm "Install Steam, Discord and fonts?"; then
+        pacman -S --noconfirm lib32-pipewire discord steam ttf-liberation
+    fi
+    if confirm "Install extra tools (flatpak, calibre, lutris, zsh)?"; then
+        pacman -S --noconfirm flatpak calibre lutris zsh
+    fi
+    if confirm "Install LibreOffice?"; then
+        pacman -S --noconfirm libreoffice-fresh
+    fi
+    pacman -S --noconfirm xdg-user-dirs-gtk
+
+    # Services
+    systemctl enable NetworkManager.service
+    systemctl enable bluetooth.service
+}
+
+# --- entry point -------------------------------------------------------------
+
+if [[ ${1:-} == --chroot ]]; then
+    stage2
 else
-    # Install AMD microcode
-    pacman -S --noconfirm amd-ucode 
+    stage1
 fi
-
-# Change ParallelDownloads from 5 to 15
-sed -i "s/^#ParallelDownloads = 5$/ParallelDownloads = 15/" /etc/pacman.conf
-
-# Set timezone
-#echo "Enter timezone (format Continent/City): "
-#read $timezone
-#timedatectl set-timezone $timezone
-ln -sf /usr/share/zoneinfo/$timezone /etc/localtime
-# Sync hardware clock with Arch Linux
-hwclock --systohc
-
-# Set locale
-echo "en_US.UTF-8 UTF-8" >> /etc/locale.gen
-# Generate locale
-locale-gen
-# Set locale.conf
-echo "LANG=en_US.UTF-8" > /etc/locale.conf
-# Set hostname
-echo "Hostname: "
-read hostname
-echo $hostname > /etc/hostname
-
-# Configure /etc/hosts
-echo "127.0.0.1		localhost" >> /etc/hosts
-echo "::1		localhost" >> /etc/hosts
-echo "127.0.1.1		$hostname.localdomain	$hostname >> /etc/hosts"
-
-# Install sudo
-pacman -S --noconfirm sudo
-
-# Change root password
-echo "Set root password: "
-passwd
-# Create user account
-echo "Enter desired username(lowercase letters only: "
-read user
-useradd -m $user
-# Set user passwordwheel,audio,video,storage 
-passwd $user
-usermod -aG wheel,audio,video,storage $user
-# Configure sudo
-echo "%wheel ALL=(ALL) ALL" >> /etc/sudoers
-
-# GRUB
-pacman -S --noconfirm grub efibootmgr os-prober bluez bluez-utils
-lsblk
-echo "Enter EFI partition again (full path): "
-read efipartition
-mkdir /boot/efi
-mount $efipartition /boot/efi
-grub-install --target=x86_64-efi --bootloader-id=ArchLinux --efi-directory=/boot/efi
-sudo os-prober
-grub-mkconfig -o /boot/grub/grub.cfg
-
-# Install git for cloning config file
-pacman -S --noconfirm git wget curl
-rm -rf /etc/pacman.conf
-mkdir /.pac
-git clone https://github.com/gustavray/pacconf ./.pac
-#git clone https://github.com/gustavray/pacconf /etc/
-cp ./.pac/pacman.conf /etc/
-
-# Update after enabling multilib and other pacman.conf options
-pacman -Syu
-
-pacman -S --noconfirm vim neofetch xorg xorg-server xorg-xinit firefox git pipewire pipewire-alsa pipewire-pulse pavucontrol git dmenu vlc ttf-cascadia-code 
-
-
-# DE installation 
-# GNOME
-read -p "Install GNOME? y/n " -n 1 -r
-echo    # (optional) move to a new line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    # Install Gnome and dependancies
-    pacman -S --noconfirm gnome-shell gdm network-manager-applet gnome-keyring gnome-backgrounds gnome-control-center networkmanager xdg-user-dirs nautilus gnome-weather gnome-tweaks gnome-clocks zed kitty
-    systemctl enable gdm.service
-fi
-# KDE Plasma
-read -p "Install KDE? y/n " -n 1 -r
-echo    # (optional) move to a new line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    # Install Gnome and dependancies
-    pacman -S --noconfirm  kde-applications plasma plasma-wayland-session sddm
-    systemctl enable sddm.service
-fi
-
-# Enable essential services
-systemctl enable dhcpcd.service
-#systemctl enable iwd.service
-systemctl enable NetworkManager.service
-systemctl enable bluetooth.service
-
-#part3
-
-################################################################################################
-# Reserved for future wallpapers
-# Wallpapers
-# git clone https://github.com/CalvinKev/wallpapers.git /home/$username/Pictures/wallpapers
-# rm -rf /home/$user/Pictures/wallpapers/.git
-# rm -rf /home/$user/Pictures/wallpapers/LICENSE
-# rm -rf /home/$user/Pictures/wallpapers/README.md
-################################################################################################
-
-# Nvidia Driver installation 
-read -p "Install Nvidia drivers? y/n " -n 1 -r
-echo    # (optional) move to a new line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    # Install NVIDIA drivers
-    pacman -S --noconfirm --needed nvidia-dkms nvidia-utils nvidia-settings vulkan-icd-loader 
-fi
-
-# Install a few multilib programs
-read -p "Would you like to install Discord, Steam and fonts? [y/n] " -n 1 -r
-echo #to move a line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    pacman -S --noconfirm lib32-pipewire discord steam ttf-liberation flatpak calibre lutris grub-customizer zsh
-fi
-
-#optional multilibs
-#read -p "Would you like to install optional multilib programs? This includes VS Code, Calibre, OBS Studio, Lutris, and other programs: (y/n) " -n 1 -r
-#echo    # (optional) move to a new line
-#if [[ $REPLY =~ ^[Yy]$ ]]
-#then
-    # Install optional multilib programs
-#    pacman -S --noconfirm 
-#fi
-
-read -p "Install Libre Office? " -n 1 -r
-echo # to move a line
-if [[ $REPLY =~ ^[Yy]$ ]]
-then
-    # Install LIbreOffice
-    pacman -S --noconfirm libreoffice-fresh
-fi
-
-pacman -S --noconfirm xdg-user-dirs-gtk
-# Installs Yay (AUR Helper)
-#read -p "Install Yay (AUR Helper)?" -n 1 -r
-#echo #to move a line
-#if [[ $REPLY =~ ^[Yy]$ ]]
-#then
-    # Install Yay
-#    git clone https://aur.archlinux.org/yay.git && cd yay && makepkg -si
-#    yay --version
-
-clear
-echo "Installation Complete! Rebooting: (Press return) and enter "systemctl reboot" or "reboot now" on the next screen: "
-read $aaa
-
-sleep 2s
-#clear
-exit
