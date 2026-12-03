@@ -32,7 +32,7 @@ CONFIG_FILE=
 keymap='' timezone='' locale='' hostname='' username=''
 drive='' efi_partition='' root_partition='' format_efi='' confirm_format=''
 subvols='' kernel='' fallback_kernel='' rtc_local='' desktop=''
-zram='' firewall='' timeshift='' steam='' extras='' libreoffice='' zsh_default='' aur_helper=''
+zram='' firewall='' timeshift='' steam='' extras='' office='' proton_pass='' zsh_default='' aur_helper=''
 nvidia='' nvidia_turing='' root_password_hash='' user_password_hash=''
 hibernate='' swap_size='' laptop='' common_apps='' creative_apps='' printing=''
 # Detected in stage 1 (not meant to be set by hand)
@@ -40,7 +40,7 @@ root_uuid='' virt='' has_nvidia=0 has_amd=0 has_intel=0
 
 # Everything stage 2 needs to know
 ANSWERS=(keymap timezone locale hostname username rtc_local subvols desktop
-    zram firewall timeshift steam extras libreoffice zsh_default aur_helper
+    zram firewall timeshift steam extras office proton_pass zsh_default aur_helper
     nvidia nvidia_turing virt has_nvidia has_amd has_intel
     hibernate swap_size laptop common_apps creative_apps printing root_uuid)
 
@@ -96,6 +96,7 @@ valid_hostname() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; }
 valid_username() { [[ $1 =~ ^[a-z_][a-z0-9_-]*$ ]]; }
 valid_kernel()   { [[ $1 =~ ^(zen|linux|lts)$ ]]; }
 valid_desktop()  { [[ $1 =~ ^(gnome|kde|none)$ ]]; }
+valid_office()   { [[ $1 =~ ^(onlyoffice|libreoffice|none)$ ]]; }
 valid_block()    { [[ -b $1 ]]; }
 valid_size()     { [[ $1 =~ ^[1-9][0-9]*[GM]$ ]]; }
 
@@ -127,19 +128,28 @@ install_nvidia() {
     fi
 }
 
-# Build and install an AUR helper as the new user (needs temporary passwordless sudo)
-install_aur_helper() {
+# Build yay as the new user, then install the AUR packages in $aur_pkgs.
+# Needs temporary passwordless sudo, removed again afterwards. PKGBUILDs from
+# the AUR are NOT reviewed by this script.
+install_aur() {
     local sudoers=/etc/sudoers.d/99-aur-install
     echo "${username} ALL=(ALL) NOPASSWD: ALL" > "$sudoers"
     chmod 440 "$sudoers"
     # shellcheck disable=SC2016 # $() must expand in the user's shell, not here
-    runuser -l "$username" -c '
+    if runuser -l "$username" -c '
         set -e
         cd "$(mktemp -d)"
         git clone --depth 1 https://aur.archlinux.org/yay-bin.git
         cd yay-bin
         makepkg -si --noconfirm
-    ' || echo "WARNING: could not install yay; install it manually after first boot."
+    '; then
+        if ((${#aur_pkgs[@]})); then
+            runuser -l "$username" -c "yay -S --noconfirm --needed ${aur_pkgs[*]}" \
+                || echo "WARNING: AUR install failed. After first boot run: yay -S ${aur_pkgs[*]}"
+        fi
+    else
+        echo "WARNING: could not install yay. After first boot install it, then: yay -S ${aur_pkgs[*]:-}"
+    fi
     rm -f "$sudoers"
 }
 
@@ -176,12 +186,19 @@ gather_answers() {
     fi
     flag steam "Install Steam, Discord and fonts?" n
     flag extras "Install extra tools (flatpak, calibre, lutris)?" n
-    flag libreoffice "Install LibreOffice?" y
-    flag common_apps "Install common apps (Thunderbird, KeePassXC, qBittorrent)?" y
-    flag creative_apps "Install creative apps (GIMP, Inkscape, OBS Studio)?" n
-    flag printing "Set up printing (CUPS)?" n
+    ask office "Office suite: onlyoffice, libreoffice or none [onlyoffice]: " onlyoffice valid_office
+    flag proton_pass "Install Proton Pass (password manager)?" y
+    flag common_apps "Install common apps (Thunderbird, qBittorrent)?" y
+    flag creative_apps "Install OBS Studio and Krita?" y
+    flag printing "Set up printing and scanning (CUPS, SANE)?" y
     flag zsh_default "Install zsh and make it the default shell?" n
-    flag aur_helper "Install the yay AUR helper?" n
+    # ONLYOFFICE and Proton Pass only exist in the AUR, so they need the helper
+    if [[ $office == onlyoffice ]] || ((proton_pass)); then
+        aur_helper=1
+        echo "ONLYOFFICE / Proton Pass come from the AUR: the yay AUR helper will be installed."
+    else
+        flag aur_helper "Install the yay AUR helper?" n
+    fi
 
     # Laptop? (battery present) -> power management daemon
     if [[ -z $laptop ]]; then
@@ -439,7 +456,13 @@ EOF
             systemctl enable gdm.service
             ;;
         kde)
-            pacman -S --noconfirm plasma kde-applications sddm phonon-qt6-vlc
+            # plasma-meta (not the bloated plasma/kde-applications groups) plus the
+            # apps most people use. Bluetooth (bluedevil) comes with plasma-meta.
+            pacman -S --noconfirm plasma-meta sddm sddm-kcm phonon-qt6-vlc \
+                dolphin dolphin-plugins konsole kate ark okular gwenview kcalc \
+                kdeconnect filelight partitionmanager kwalletmanager kdialog elisa \
+                kio-admin kio-extras kdenetwork-filesharing \
+                kdegraphics-thumbnailers ffmpegthumbs kimageformats
             systemctl enable sddm.service
             ;;
         *) echo "Skipping desktop environment." ;;
@@ -486,18 +509,33 @@ EOF
         flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
             || echo "WARNING: could not add the Flathub remote; run it manually after first boot."
     fi
-    if ((libreoffice)); then
-        pacman -S --noconfirm libreoffice-fresh
+    aur_pkgs=()
+    case $office in
+        libreoffice) pacman -S --noconfirm libreoffice-fresh ;;
+        onlyoffice)  aur_pkgs+=(onlyoffice-bin) ;;
+    esac
+    if ((proton_pass)); then
+        aur_pkgs+=(proton-pass-bin)
     fi
     if ((common_apps)); then
-        pacman -S --noconfirm thunderbird keepassxc qbittorrent
+        pacman -S --noconfirm thunderbird qbittorrent
     fi
     if ((creative_apps)); then
-        pacman -S --noconfirm gimp inkscape obs-studio
+        pacman -S --noconfirm obs-studio krita
     fi
     if ((printing)); then
-        pacman -S --noconfirm cups cups-filters
-        systemctl enable cups.socket
+        # CUPS + common drivers + network printer/scanner discovery (Avahi, driverless IPP/eSCL)
+        pacman -S --noconfirm cups cups-filters cups-pdf ghostscript gutenprint hplip \
+            avahi nss-mdns sane sane-airscan
+        case $desktop in
+            gnome) pacman -S --noconfirm simple-scan ;;
+            kde)   pacman -S --noconfirm skanpage ;;
+        esac
+        # Resolve .local printer names through mDNS
+        if ! grep -q mdns_minimal /etc/nsswitch.conf; then
+            sed -i 's/\bresolve \[!UNAVAIL=return\]/mdns_minimal [NOTFOUND=return] resolve [!UNAVAIL=return]/' /etc/nsswitch.conf
+        fi
+        systemctl enable cups.socket avahi-daemon.service
     fi
     if ((laptop)); then
         pacman -S --noconfirm power-profiles-daemon
@@ -530,6 +568,14 @@ EOF
     if ((firewall)); then
         pacman -S --noconfirm firewalld
         systemctl enable firewalld.service
+        # KDE Connect needs its ports open to pair with a phone
+        if [[ $desktop == kde ]]; then
+            firewall-offline-cmd --add-service=kdeconnect || echo "WARNING: could not open KDE Connect in the firewall."
+        fi
+        # Let network printers/scanners be discovered (mDNS)
+        if ((printing)); then
+            firewall-offline-cmd --add-service=mdns || echo "WARNING: could not open mDNS in the firewall."
+        fi
     fi
 
     # Timeshift (Time Machine-style snapshots). Needs the @ / @home layout.
@@ -555,7 +601,7 @@ EOF
 
     # Last, because it builds from the AUR and may fail on a flaky network
     if ((aur_helper)); then
-        install_aur_helper
+        install_aur
     fi
 }
 
