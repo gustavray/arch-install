@@ -43,7 +43,7 @@ An interactive Arch Linux installer script. Originally made by CalvinKev, forked
 - The hardware clock is set to UTC. If you dual-boot Windows, tell Windows to use UTC too or fix the clock afterwards.
 - CPU microcode (Intel/AMD) and GPU drivers are detected automatically; you're asked before GPU drivers are installed.
 - **Snapshots:** with subvolumes enabled the layout is `@` and `@home`, which is what Timeshift's BTRFS mode expects. After the first boot run `sudo timeshift-gtk`, choose BTRFS and set a schedule. `grub-btrfs` adds snapshots to the GRUB menu so you can boot into one.
-- **NVIDIA:** the open kernel modules (`nvidia-open-dkms`) are used for GTX 16xx / RTX 20xx and newer. Older cards fall back to `nvidia-dkms` when you answer "no" to the prompt.
+- **NVIDIA:** the open kernel modules (`nvidia-open-dkms`) are used for GTX 16xx / RTX 20xx and newer. Arch no longer ships the proprietary modules, so older cards (GTX 10xx and earlier) are skipped: use an AUR legacy driver (e.g. `nvidia-580xx-dkms`) or nouveau.
 - `shellcheck` runs on every push (see `.github/workflows`).
 
 ## License

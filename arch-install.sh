@@ -41,14 +41,15 @@ ask_block_device() {
     done
 }
 
-# NVIDIA: open kernel modules for Turing (GTX 16xx / RTX 20xx) and newer,
-# proprietary DKMS modules for older cards.
+# NVIDIA: Arch only ships the open kernel modules, which support Turing
+# (GTX 16xx / RTX 20xx) and newer. Older cards need an AUR legacy driver.
 install_nvidia() {
-    local kmod=nvidia-open-dkms
-    if ! confirm "Is the GPU GTX 16xx / RTX 20xx series or newer (supports open modules)?" y; then
-        kmod=nvidia-dkms
+    if ! confirm "Is the GPU GTX 16xx / RTX 20xx series or newer?" y; then
+        echo "Older NVIDIA cards are not supported by the open modules."
+        echo "After install, use an AUR legacy driver (e.g. nvidia-580xx-dkms) or nouveau."
+        return
     fi
-    pacman -S --noconfirm --needed "$kmod" nvidia-utils lib32-nvidia-utils \
+    pacman -S --noconfirm --needed nvidia-open-dkms nvidia-utils lib32-nvidia-utils \
         nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
 }
 
