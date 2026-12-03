@@ -34,13 +34,15 @@ drive='' efi_partition='' root_partition='' format_efi='' confirm_format=''
 subvols='' kernel='' fallback_kernel='' rtc_local='' desktop=''
 zram='' firewall='' timeshift='' steam='' extras='' libreoffice='' zsh_default='' aur_helper=''
 nvidia='' nvidia_turing='' root_password_hash='' user_password_hash=''
+hibernate='' swap_size='' laptop='' common_apps='' creative_apps='' printing=''
 # Detected in stage 1 (not meant to be set by hand)
-virt='' has_nvidia=0 has_amd=0 has_intel=0
+root_uuid='' virt='' has_nvidia=0 has_amd=0 has_intel=0
 
 # Everything stage 2 needs to know
 ANSWERS=(keymap timezone locale hostname username rtc_local subvols desktop
     zram firewall timeshift steam extras libreoffice zsh_default aur_helper
-    nvidia nvidia_turing virt has_nvidia has_amd has_intel)
+    nvidia nvidia_turing virt has_nvidia has_amd has_intel
+    hibernate swap_size laptop common_apps creative_apps printing root_uuid)
 
 # --- helpers -----------------------------------------------------------------
 
@@ -95,6 +97,7 @@ valid_username() { [[ $1 =~ ^[a-z_][a-z0-9_-]*$ ]]; }
 valid_kernel()   { [[ $1 =~ ^(zen|linux|lts)$ ]]; }
 valid_desktop()  { [[ $1 =~ ^(gnome|kde|none)$ ]]; }
 valid_block()    { [[ -b $1 ]]; }
+valid_size()     { [[ $1 =~ ^[1-9][0-9]*[GM]$ ]]; }
 
 kernel_pkg() {
     case $1 in
@@ -158,6 +161,14 @@ gather_answers() {
 
     flag zram "Set up compressed swap in RAM (zram)?" y
     flag firewall "Install and enable a firewall (firewalld)?" y
+    flag hibernate "Enable hibernation? (needs a swap file on disk, normally as big as your RAM)" n
+    if ((hibernate)); then
+        local ram_gb
+        ram_gb=$(awk '/MemTotal/ {printf "%d", ($2 + 1048575) / 1048576}' /proc/meminfo)
+        ask swap_size "Swap file size [${ram_gb}G] (e.g. 16G): " "${ram_gb}G" valid_size
+    else
+        swap_size=''
+    fi
     if ((subvols)); then
         flag timeshift "Install Timeshift snapshots (plus grub-btrfs boot entries)?" y
     else
@@ -165,9 +176,17 @@ gather_answers() {
     fi
     flag steam "Install Steam, Discord and fonts?" n
     flag extras "Install extra tools (flatpak, calibre, lutris)?" n
-    flag libreoffice "Install LibreOffice?" n
+    flag libreoffice "Install LibreOffice?" y
+    flag common_apps "Install common apps (Thunderbird, KeePassXC, qBittorrent)?" y
+    flag creative_apps "Install creative apps (GIMP, Inkscape, OBS Studio)?" n
+    flag printing "Set up printing (CUPS)?" n
     flag zsh_default "Install zsh and make it the default shell?" n
     flag aur_helper "Install the yay AUR helper?" n
+
+    # Laptop? (battery present) -> power management daemon
+    if [[ -z $laptop ]]; then
+        if compgen -G '/sys/class/power_supply/BAT*' >/dev/null; then laptop=1; else laptop=0; fi
+    fi
 
     # Graphics hardware (live ISO ships lspci)
     local gpu
@@ -260,17 +279,25 @@ stage1() {
 
     ((format_efi)) && mkfs.fat -F32 "$efi_partition"
     mkfs.btrfs -f "$root_partition"
+    root_uuid=$(blkid -s UUID -o value "$root_partition")
 
     if ((subvols)); then
         mount "$root_partition" /mnt
         btrfs subvolume create /mnt/@
         btrfs subvolume create /mnt/@home
+        # Separate subvolume for the swap file so snapshots never include it
+        ((hibernate)) && btrfs subvolume create /mnt/@swap
         umount /mnt
         mount -o subvol=@,compress=zstd,noatime "$root_partition" /mnt
         mkdir -p /mnt/home
         mount -o subvol=@home,compress=zstd,noatime "$root_partition" /mnt/home
+        if ((hibernate)); then
+            mkdir -p /mnt/swap
+            mount -o subvol=@swap,noatime "$root_partition" /mnt/swap
+        fi
     else
         mount "$root_partition" /mnt
+        ((hibernate)) && mkdir -p /mnt/swap
     fi
     # Mount EFI before genfstab so it ends up in /etc/fstab
     mkdir -p /mnt/boot/efi
@@ -356,6 +383,21 @@ stage2() {
 127.0.1.1	${hostname}.localdomain	${hostname}
 EOF
 
+    # Hibernation: swap file on btrfs + resume hook + kernel parameters
+    local resume_offset=''
+    if ((hibernate)); then
+        btrfs filesystem mkswapfile --size "$swap_size" /swap/swapfile
+        # Lower priority than zram, so the disk is only used for hibernation/overflow
+        echo '/swap/swapfile none swap defaults,pri=1 0 0' >> /etc/fstab
+        resume_offset=$(btrfs inspect-internal map-swapfile -r /swap/swapfile)
+        sed -i '/^HOOKS=/{/\bresume\b/!s/\budev\b/udev resume/}' /etc/mkinitcpio.conf
+        if ! grep -q '^HOOKS=.*\bresume\b' /etc/mkinitcpio.conf; then
+            echo "Could not add the resume hook to /etc/mkinitcpio.conf." >&2
+            exit 1
+        fi
+        mkinitcpio -P
+    fi
+
     # GRUB (the EFI partition is already mounted on /boot/efi)
     pacman -S --noconfirm grub efibootmgr os-prober bluez bluez-utils
     if grep -q '^#\?GRUB_DISABLE_OS_PROBER' /etc/default/grub; then
@@ -363,13 +405,24 @@ EOF
     else
         echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
     fi
+    if ((hibernate)); then
+        sed -i "s|^\(GRUB_CMDLINE_LINUX_DEFAULT=\"[^\"]*\)\"|\1 resume=UUID=${root_uuid} resume_offset=${resume_offset}\"|" /etc/default/grub
+        grep -q "resume_offset=${resume_offset}" /etc/default/grub \
+            || { echo "Could not set the resume parameters in /etc/default/grub." >&2; exit 1; }
+    fi
     grub-install --target=x86_64-efi --bootloader-id=ArchLinux --efi-directory=/boot/efi
     grub-mkconfig -o /boot/grub/grub.cfg
 
-    # Base userland
+    # Base userland: tools every system ends up needing that the desktops don't pull in
     pacman -S --noconfirm --needed git wget curl pciutils fastfetch xorg xorg-xinit \
-        firefox pipewire pipewire-alsa pipewire-pulse pavucontrol dmenu vlc \
-        ttf-cascadia-code noto-fonts noto-fonts-emoji noto-fonts-cjk \
+        firefox vlc dmenu pavucontrol \
+        man-db man-pages bash-completion rsync zip unzip 7zip unrar htop lsof usbutils \
+        ntfs-3g exfatprogs dosfstools smartmontools lm_sensors openssh \
+        bind traceroute iw wpa_supplicant fwupd xdg-utils \
+        pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber \
+        alsa-utils alsa-firmware alsa-ucm-conf sof-firmware \
+        ffmpeg gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav \
+        ttf-cascadia-code ttf-dejavu ttf-liberation noto-fonts noto-fonts-emoji noto-fonts-cjk \
         reflector pacman-contrib xdg-user-dirs-gtk
 
     # Desktop environment (only one display manager is enabled)
@@ -377,11 +430,16 @@ EOF
         gnome)
             pacman -S --noconfirm gnome-shell gdm network-manager-applet gnome-keyring \
                 gnome-backgrounds gnome-control-center xdg-user-dirs nautilus gnome-weather \
-                gnome-tweaks gnome-clocks zed kitty
+                gnome-tweaks gnome-clocks zed kitty \
+                gnome-session gnome-settings-daemon gnome-shell-extensions gnome-themes-extra \
+                xdg-desktop-portal-gnome gnome-text-editor gnome-calculator gnome-calendar \
+                gnome-system-monitor gnome-disk-utility gnome-font-viewer gnome-characters \
+                baobab file-roller loupe papers showtime snapshot sushi \
+                gvfs-mtp gvfs-smb ffmpegthumbnailer
             systemctl enable gdm.service
             ;;
         kde)
-            pacman -S --noconfirm plasma kde-applications sddm
+            pacman -S --noconfirm plasma kde-applications sddm phonon-qt6-vlc
             systemctl enable sddm.service
             ;;
         *) echo "Skipping desktop environment." ;;
@@ -421,7 +479,7 @@ EOF
 
     # Optional programs
     if ((steam)); then
-        pacman -S --noconfirm lib32-pipewire discord steam ttf-liberation
+        pacman -S --noconfirm lib32-pipewire discord steam gamemode lib32-gamemode mangohud lib32-mangohud
     fi
     if ((extras)); then
         pacman -S --noconfirm flatpak calibre lutris
@@ -430,6 +488,20 @@ EOF
     fi
     if ((libreoffice)); then
         pacman -S --noconfirm libreoffice-fresh
+    fi
+    if ((common_apps)); then
+        pacman -S --noconfirm thunderbird keepassxc qbittorrent
+    fi
+    if ((creative_apps)); then
+        pacman -S --noconfirm gimp inkscape obs-studio
+    fi
+    if ((printing)); then
+        pacman -S --noconfirm cups cups-filters
+        systemctl enable cups.socket
+    fi
+    if ((laptop)); then
+        pacman -S --noconfirm power-profiles-daemon
+        systemctl enable power-profiles-daemon.service
     fi
     if ((zsh_default)); then
         pacman -S --noconfirm zsh

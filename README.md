@@ -2,7 +2,7 @@
 
 An interactive Arch Linux installer script. Originally made by CalvinKev, forked by fr000gs, then forked by me to add back options such as multilib, AMD/Intel microcode detection and a few optional programs. Credits to the people above.
 
-**What it does:** UEFI install with GRUB, btrfs (optionally with `@`/`@home` subvolumes), NetworkManager, PipeWire, compressed swap (zram) and multilib enabled. Pick GNOME, KDE Plasma or no desktop, and your kernel (`linux-zen`, `linux` or `linux-lts`, with an optional fallback kernel). Optional extras: Timeshift snapshots (Time Machine-style), firewall, NVIDIA (open modules)/AMD/Intel graphics (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh, LibreOffice and the `yay` AUR helper.
+**What it does:** UEFI install with GRUB, btrfs (optionally with `@`/`@home` subvolumes), NetworkManager, PipeWire, compressed swap (zram) and multilib enabled. Pick GNOME, KDE Plasma or no desktop, and your kernel (`linux-zen`, `linux` or `linux-lts`, with an optional fallback kernel). Always installed: man pages, archive/NTFS/exFAT tools, audio firmware (incl. Intel SOF), media codecs, fonts, `fwupd`, `openssh` and other system basics; on laptops `power-profiles-daemon`; for GNOME a full set of core apps (text editor, calculator, disk utility, image/PDF/video viewers, archive manager...). Optional extras: common apps (Thunderbird, KeePassXC, qBittorrent), creative apps (GIMP, Inkscape, OBS Studio), printing (CUPS), Timeshift snapshots (Time Machine-style), firewall, NVIDIA (open modules)/AMD/Intel graphics (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh, LibreOffice and the `yay` AUR helper.
 
 > **Warning:** this script formats the partitions you pick. Back up your data first, and try it in a virtual machine before using it on real hardware. It only supports UEFI.
 
@@ -51,7 +51,8 @@ Anything missing from the file is simply asked. If you set both `efi_partition` 
 ## Notes
 
 - The hardware clock is UTC. When dual-booting, answer yes to the Windows question and the clock is kept in local time instead.
-- **Swap:** zram (compressed RAM swap) is used instead of a swap partition. Hibernation is therefore not set up.
+- **Swap:** zram (compressed RAM swap) is used instead of a swap partition.
+- **Hibernation (optional, off by default):** creates a swap file in its own `@swap` btrfs subvolume (so Timeshift snapshots never include it), sized to your RAM unless you pick another size, adds the `resume` hook and the `resume=`/`resume_offset=` kernel parameters. zram keeps priority for everyday swapping. Test `systemctl hibernate` before relying on it: it depends on your hardware (NVIDIA, Secure Boot and some laptops can be problematic). GNOME hides the hibernate button by default; use the command or an extension.
 - **Firewall:** `firewalld` with its default zones is enabled if you choose it.
 - **Maintenance:** mirrors are re-ranked weekly (`reflector.timer`), the package cache is trimmed (`paccache.timer`) and SSDs are trimmed (`fstrim.timer`).
 - **Logs and errors:** the whole install is logged to `/var/log/arch-install.log` on the new system. If a step fails, the script prints the failing line and stops.

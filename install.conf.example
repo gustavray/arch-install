@@ -22,11 +22,17 @@ rtc_local=no                # yes when dual-booting Windows
 desktop=kde                 # gnome | kde | none
 
 zram=yes
+hibernate=no               # swap file on disk + resume setup
+#swap_size=16G              # default: your RAM size, rounded up
 firewall=yes
 timeshift=yes
 steam=no                    # Steam, Discord, fonts
 extras=no                   # flatpak, calibre, lutris
-libreoffice=no
+libreoffice=yes
+common_apps=yes             # Thunderbird, KeePassXC, qBittorrent
+creative_apps=no            # GIMP, Inkscape, OBS Studio
+printing=no                 # CUPS
+#laptop=1                   # auto-detected from the battery; set 0/1 to override
 zsh_default=no
 aur_helper=no               # yay
 
