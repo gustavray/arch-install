@@ -273,23 +273,50 @@ EOF
         *) echo "Skipping desktop environment." ;;
     esac
 
-    # GPU drivers (detected, with confirmation)
-    local gpu
-    gpu=$(lspci | grep -Ei 'vga|3d|display' || true)
-    if grep -qi nvidia <<< "$gpu"; then
-        if confirm "NVIDIA GPU detected. Install NVIDIA drivers?" y; then
-            install_nvidia
+    # Graphics drivers. Each vendor is detected independently so hybrid
+    # laptops (Intel/AMD iGPU + NVIDIA) get every driver they need.
+    local gpu virt has_nvidia=0 has_amd=0 has_intel=0
+    gpu=$(lspci | grep -Ei 'vga|3d controller|display controller' || true)
+    virt=$(systemd-detect-virt || true)
+    grep -qi 'nvidia' <<< "$gpu" && has_nvidia=1
+    grep -Eqi 'Advanced Micro Devices|\[AMD|Radeon' <<< "$gpu" && has_amd=1
+    grep -qi 'Intel Corporation' <<< "$gpu" && has_intel=1
+    echo "Detected graphics: ${gpu:-none} (virtualization: ${virt:-none})"
+
+    if [[ -n $virt && $virt != none ]]; then
+        # Virtual machine: Mesa plus the matching guest tools
+        pacman -S --noconfirm --needed mesa lib32-mesa
+        case $virt in
+            kvm|qemu) pacman -S --noconfirm --needed qemu-guest-agent spice-vdagent
+                      systemctl enable qemu-guest-agent.service ;;
+            oracle)   pacman -S --noconfirm --needed virtualbox-guest-utils
+                      systemctl enable vboxservice.service ;;
+            vmware)   pacman -S --noconfirm --needed open-vm-tools
+                      systemctl enable vmtoolsd.service vmware-vmblock-fuse.service ;;
+        esac
+    else
+        if ((has_intel)); then
+            # Integrated Intel graphics: Mesa, Vulkan and VA-API video acceleration
+            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-intel lib32-vulkan-intel \
+                intel-media-driver libva-utils
         fi
-    elif grep -Eqi 'amd|ati|radeon' <<< "$gpu"; then
-        if confirm "AMD GPU detected. Install Mesa/Vulkan drivers?" y; then
-            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon
+        if ((has_amd)); then
+            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-radeon lib32-vulkan-radeon \
+                libva-utils
         fi
-    elif grep -qi intel <<< "$gpu"; then
-        if confirm "Intel GPU detected. Install Mesa/Vulkan drivers?" y; then
-            pacman -S --noconfirm --needed mesa lib32-mesa vulkan-intel lib32-vulkan-intel
+        if ((has_nvidia)); then
+            if confirm "NVIDIA GPU detected. Install NVIDIA drivers?" y; then
+                install_nvidia
+                # Hybrid laptop: nvidia-prime provides `prime-run` for offloading
+                if ((has_intel || has_amd)); then
+                    pacman -S --noconfirm --needed nvidia-prime
+                fi
+            fi
         fi
-    elif confirm "No known GPU detected. Install NVIDIA drivers anyway?"; then
-        install_nvidia
+        if ((! has_intel && ! has_amd && ! has_nvidia)); then
+            echo "No known GPU detected, installing generic Mesa."
+            pacman -S --noconfirm --needed mesa lib32-mesa
+        fi
     fi
 
     # Optional programs
