@@ -41,6 +41,17 @@ ask_block_device() {
     done
 }
 
+# NVIDIA: open kernel modules for Turing (GTX 16xx / RTX 20xx) and newer,
+# proprietary DKMS modules for older cards.
+install_nvidia() {
+    local kmod=nvidia-open-dkms
+    if ! confirm "Is the GPU GTX 16xx / RTX 20xx series or newer (supports open modules)?" y; then
+        kmod=nvidia-dkms
+    fi
+    pacman -S --noconfirm --needed "$kmod" nvidia-utils lib32-nvidia-utils \
+        nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
+}
+
 set_parallel_downloads() {
     sed -i "s/^#\?ParallelDownloads.*/ParallelDownloads = ${PARALLEL_DOWNLOADS}/" /etc/pacman.conf
 }
@@ -150,6 +161,7 @@ stage1() {
         printf 'keymap=%q\n' "$keymap"
         printf 'timezone=%q\n' "$timezone"
         printf 'locale=%q\n' "$locale"
+        printf 'use_subvols=%q\n' "$use_subvols"
     } > "/mnt${ENV_FILE}"
 
     # Run this same script inside the chroot as stage 2
@@ -166,7 +178,7 @@ stage1() {
 stage2() {
     # shellcheck source=/dev/null
     source "$ENV_FILE"
-    : "${keymap:?}" "${timezone:?}" "${locale:?}"
+    : "${keymap:?}" "${timezone:?}" "${locale:?}" "${use_subvols:?}"
 
     set_parallel_downloads
     # Enable [multilib] (uncomment the header and the Include line below it)
@@ -265,8 +277,7 @@ EOF
     gpu=$(lspci | grep -Ei 'vga|3d|display' || true)
     if grep -qi nvidia <<< "$gpu"; then
         if confirm "NVIDIA GPU detected. Install NVIDIA drivers?" y; then
-            pacman -S --noconfirm --needed nvidia-dkms nvidia-utils lib32-nvidia-utils \
-                nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
+            install_nvidia
         fi
     elif grep -Eqi 'amd|ati|radeon' <<< "$gpu"; then
         if confirm "AMD GPU detected. Install Mesa/Vulkan drivers?" y; then
@@ -277,8 +288,7 @@ EOF
             pacman -S --noconfirm --needed mesa lib32-mesa vulkan-intel lib32-vulkan-intel
         fi
     elif confirm "No known GPU detected. Install NVIDIA drivers anyway?"; then
-        pacman -S --noconfirm --needed nvidia-dkms nvidia-utils lib32-nvidia-utils \
-            nvidia-settings vulkan-icd-loader lib32-vulkan-icd-loader
+        install_nvidia
     fi
 
     # Optional programs
@@ -292,6 +302,22 @@ EOF
         pacman -S --noconfirm libreoffice-fresh
     fi
     pacman -S --noconfirm xdg-user-dirs-gtk
+
+    # Timeshift (Time Machine-style snapshots). Needs the @ / @home layout.
+    if ((use_subvols)) && confirm "Install Timeshift for btrfs snapshots (plus grub-btrfs boot entries)?" y; then
+        pacman -S --noconfirm timeshift cronie grub-btrfs inotify-tools
+        systemctl enable cronie.service
+        # Let grub-btrfs watch Timeshift's snapshot directory
+        mkdir -p /etc/systemd/system/grub-btrfsd.service.d
+        cat > /etc/systemd/system/grub-btrfsd.service.d/timeshift.conf <<'EOF2'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/grub-btrfsd --syslog --timeshift-auto
+EOF2
+        systemctl enable grub-btrfsd.service
+        grub-mkconfig -o /boot/grub/grub.cfg
+        echo "Timeshift installed: after first boot run 'sudo timeshift-gtk' and pick BTRFS."
+    fi
 
     # Services
     systemctl enable NetworkManager.service

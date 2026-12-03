@@ -2,7 +2,7 @@
 
 An interactive Arch Linux installer script. Originally made by CalvinKev, forked by fr000gs, then forked by me to add back options such as multilib, AMD/Intel microcode detection and a few optional programs. Credits to the people above.
 
-**What it does:** UEFI install with GRUB, `linux-zen`, btrfs (optionally with `@` and `@home` subvolumes), NetworkManager, PipeWire and multilib enabled. You choose GNOME, KDE Plasma or no desktop. Optional extras: NVIDIA/AMD/Intel GPU drivers (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh and LibreOffice.
+**What it does:** UEFI install with GRUB, `linux-zen`, btrfs (optionally with `@` and `@home` subvolumes), NetworkManager, PipeWire and multilib enabled. You choose GNOME, KDE Plasma or no desktop. Optional extras: Timeshift snapshots (Time Machine-style, needs the btrfs subvolumes), NVIDIA (open kernel modules)/AMD/Intel GPU drivers (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh and LibreOffice.
 
 > **Warning:** this script formats the partitions you pick. Back up your data first, and try it in a virtual machine before using it on real hardware. It only supports UEFI.
 
@@ -42,6 +42,8 @@ An interactive Arch Linux installer script. Originally made by CalvinKev, forked
 
 - The hardware clock is set to UTC. If you dual-boot Windows, tell Windows to use UTC too or fix the clock afterwards.
 - CPU microcode (Intel/AMD) and GPU drivers are detected automatically; you're asked before GPU drivers are installed.
+- **Snapshots:** with subvolumes enabled the layout is `@` and `@home`, which is what Timeshift's BTRFS mode expects. After the first boot run `sudo timeshift-gtk`, choose BTRFS and set a schedule. `grub-btrfs` adds snapshots to the GRUB menu so you can boot into one.
+- **NVIDIA:** the open kernel modules (`nvidia-open-dkms`) are used for GTX 16xx / RTX 20xx and newer. Older cards fall back to `nvidia-dkms` when you answer "no" to the prompt.
 - `shellcheck` runs on every push (see `.github/workflows`).
 
 ## License
