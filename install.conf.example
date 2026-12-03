@@ -1,0 +1,39 @@
+# Example answers file for: ./arch-install.sh --config install.conf
+# Copy to install.conf and edit. Every line is optional: anything you leave
+# out (or comment out) is simply asked during the install.
+# Yes/no values accept 1/0, y/n, yes/no, true/false.
+
+keymap=us
+timezone=America/Sao_Paulo
+locale=en_US.UTF-8
+hostname=archbox
+username=haruki
+
+# Partitions. If BOTH are set, cfdisk is skipped (partition the disk beforehand).
+#efi_partition=/dev/sda1
+#root_partition=/dev/sda2
+format_efi=yes              # say no to reuse an existing EFI partition (e.g. Windows)
+confirm_format=YES          # must be exactly YES, otherwise you are asked
+
+kernel=zen                  # zen | linux | lts
+fallback_kernel=yes         # also install a second kernel to boot from if an update breaks
+subvols=yes                 # btrfs @ and @home (needed for Timeshift)
+rtc_local=no                # yes when dual-booting Windows
+desktop=kde                 # gnome | kde | none
+
+zram=yes
+firewall=yes
+timeshift=yes
+steam=no                    # Steam, Discord, fonts
+extras=no                   # flatpak, calibre, lutris
+libreoffice=no
+zsh_default=no
+aur_helper=no               # yay
+
+nvidia=yes                  # only used when an NVIDIA GPU is detected
+nvidia_turing=yes           # GTX 16xx / RTX 20xx or newer
+
+# Passwords: leave out to be asked. To pre-set, use a crypt hash, NOT plain text:
+#   openssl passwd -6
+#root_password_hash='$6$...'
+#user_password_hash='$6$...'

@@ -2,7 +2,7 @@
 
 An interactive Arch Linux installer script. Originally made by CalvinKev, forked by fr000gs, then forked by me to add back options such as multilib, AMD/Intel microcode detection and a few optional programs. Credits to the people above.
 
-**What it does:** UEFI install with GRUB, `linux-zen`, btrfs (optionally with `@` and `@home` subvolumes), NetworkManager, PipeWire and multilib enabled. You choose GNOME, KDE Plasma or no desktop. Optional extras: Timeshift snapshots (Time Machine-style, needs the btrfs subvolumes), NVIDIA (open kernel modules)/AMD/Intel GPU drivers (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh and LibreOffice.
+**What it does:** UEFI install with GRUB, btrfs (optionally with `@`/`@home` subvolumes), NetworkManager, PipeWire, compressed swap (zram) and multilib enabled. Pick GNOME, KDE Plasma or no desktop, and your kernel (`linux-zen`, `linux` or `linux-lts`, with an optional fallback kernel). Optional extras: Timeshift snapshots (Time Machine-style), firewall, NVIDIA (open modules)/AMD/Intel graphics (detected automatically), Steam, Discord, Flatpak, Calibre, Lutris, zsh, LibreOffice and the `yay` AUR helper.
 
 > **Warning:** this script formats the partitions you pick. Back up your data first, and try it in a virtual machine before using it on real hardware. It only supports UEFI.
 
@@ -25,22 +25,36 @@ An interactive Arch Linux installer script. Originally made by CalvinKev, forked
    ./install.sh
    ```
 
-4. Answer the first prompts: keyboard layout (e.g. `us`, `br-abnt2`, `de`), timezone (e.g. `America/Sao_Paulo`) and locale. Layouts: https://wiki.archlinux.org/title/Linux_console/Keyboard_configuration#Listing_keymaps
+4. Answer the questions up front: keyboard layout (e.g. `us`, `br-abnt2`, `de`), timezone (e.g. `America/Sao_Paulo`), locale, hostname, username, kernel, desktop and which optional programs you want. Layouts: https://wiki.archlinux.org/title/Linux_console/Keyboard_configuration#Listing_keymaps
 5. Enter the whole disk to install on, e.g. `/dev/sda` or `/dev/nvme0n1`.
 6. In cfdisk, choose the **GPT** label, then create:
    - one **EFI System** partition of 600-1024 MB at the top
    - one **Linux filesystem** partition for the rest (root and `/home`), at least 20 GB
-   
-   Select **Write**, type `yes`, then **Quit**.
-7. Enter the EFI and root partitions as full paths, e.g. `/dev/sda1` and `/dev/sda2`, or `/dev/nvme0n1p1` and `/dev/nvme0n1p2`.
-8. Review the summary and type `YES` to format. Choose whether to use btrfs subvolumes.
-9. Installation starts. You'll be asked for a hostname, root password, username (lowercase) and user password. Passwords are not echoed while you type.
-10. Pick a desktop environment and answer the optional-program prompts.
-11. When you see "Installation complete!", run `reboot` and remove the USB drive.
+
+   Select **Write**, type `yes`, then **Quit**. *Dual-booting?* Keep the existing EFI partition and only create the root partition.
+7. Enter the EFI and root partitions as full paths, e.g. `/dev/sda1` and `/dev/sda2`, or `/dev/nvme0n1p1` and `/dev/nvme0n1p2`. Say **no** to "Format the EFI partition?" if you're reusing Windows' one.
+8. Review the summary and type `YES` to format.
+9. Installation starts. When the base system is ready you'll be asked for the root and user passwords (they aren't echoed). After that you can walk away.
+10. When you see "Installation complete!", run `reboot` and remove the USB drive.
+
+## Unattended installs
+
+All questions can be pre-answered in a config file, so reinstalls and VM tests need no typing:
+
+```
+cp install.conf.example install.conf   # edit it
+./install.sh --config install.conf
+```
+
+Anything missing from the file is simply asked. If you set both `efi_partition` and `root_partition`, cfdisk is skipped (partition the disk beforehand). Passwords can be given as crypt hashes (`openssl passwd -6`), never as plain text. Download `install.conf.example` from the repository next to the script.
 
 ## Notes
 
-- The hardware clock is set to UTC. If you dual-boot Windows, tell Windows to use UTC too or fix the clock afterwards.
+- The hardware clock is UTC. When dual-booting, answer yes to the Windows question and the clock is kept in local time instead.
+- **Swap:** zram (compressed RAM swap) is used instead of a swap partition. Hibernation is therefore not set up.
+- **Firewall:** `firewalld` with its default zones is enabled if you choose it.
+- **Maintenance:** mirrors are re-ranked weekly (`reflector.timer`), the package cache is trimmed (`paccache.timer`) and SSDs are trimmed (`fstrim.timer`).
+- **Logs and errors:** the whole install is logged to `/var/log/arch-install.log` on the new system. If a step fails, the script prints the failing line and stops.
 - CPU microcode (Intel/AMD) is detected automatically.
 - **Graphics** are detected per vendor, so each setup gets what it needs:
   - Intel CPU with only integrated graphics: Mesa, Vulkan, 32-bit libraries (for Steam) and VA-API video acceleration. No prompt, nothing NVIDIA-related is installed.
@@ -49,7 +63,8 @@ An interactive Arch Linux installer script. Originally made by CalvinKev, forked
   - Virtual machines: Mesa plus the guest tools for QEMU/KVM, VirtualBox or VMware.
 - **Snapshots:** with subvolumes enabled the layout is `@` and `@home`, which is what Timeshift's BTRFS mode expects. After the first boot run `sudo timeshift-gtk`, choose BTRFS and set a schedule. `grub-btrfs` adds snapshots to the GRUB menu so you can boot into one.
 - **NVIDIA:** the open kernel modules (`nvidia-open-dkms`) are used for GTX 16xx / RTX 20xx and newer. Arch no longer ships the proprietary modules, so older cards (GTX 10xx and earlier) are skipped: use an AUR legacy driver (e.g. `nvidia-580xx-dkms`) or nouveau.
-- `shellcheck` runs on every push (see `.github/workflows`).
+- CI runs `shellcheck` on every push, and checks every package name against the Arch repos on every push and once a week, so a package that Arch removes gets noticed.
+- To avoid running whatever happens to be on `main`, you can pin a commit in the download URL (replace `main` with a commit hash).
 
 ## License
 

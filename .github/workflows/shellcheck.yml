@@ -1,8 +1,11 @@
-name: ShellCheck
+name: CI
 
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly: catches packages that Arch removes or renames, even without commits
+    - cron: '17 6 * * 1'
 
 jobs:
   shellcheck:
@@ -12,4 +15,13 @@ jobs:
       - name: Syntax check
         run: bash -n arch-install.sh
       - name: ShellCheck
-        run: shellcheck arch-install.sh
+        run: shellcheck arch-install.sh tools/check-packages.sh
+
+  packages:
+    # Every package the installer asks pacman for must exist in the Arch repos
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check package names
+        run: ./tools/check-packages.sh arch-install.sh
